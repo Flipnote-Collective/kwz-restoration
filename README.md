@@ -26,13 +26,14 @@ To decode an audio track properly, follow this procedure first. After that, deco
     - The track must be converted fully for all 40 step index values because the impact of an improper step index is extremely subtle in a short period, however when the entire track is decoded the increased values are easily caught by the next step:
     - The reasoning for the 0-40 range is that >40 trips the 4 bit detection flag too early, messing up the ordering of bit decoding for the rest of the track, followed by the usual incorrect step index causing gradually higher and higher amplitude tracks, which results in distortion.
 
-- Calculate the RMS of the decoded track:
+- Calculate the RMS (root mean square) of the decoded track:
     - Square each sample then add together
     - Divide by the total number of samples
     - Take the square root of that value to get your RMS.
 
 - The step index with the lowest RMS is the correct initial step index value.
 
+Optimization note: because sqrt is a monotonic function (i.e. 8 < 9 < 10 and sqrt(8) < sqrt(9) < sqrt(10)), you can skip the R in RMS and just compute the mean square since the minimization still holds. In the event you are implementing this in a language like C, multiplying the sample by itself instead of calling `pow(..., 2);` also offers a tangible speed increase. 
 
 # Example Program
 This program finds proper initial step index value for all audio tracks in order to decode the best possible audio given the data in the converted .kwz files.
@@ -59,7 +60,6 @@ Refer to the chart below for valid track indexes. If no index or an invalid inde
 | 1           | Sound Effect 1 (A)    |
 | 2           | Sound Effect 2 (X)    |
 | 3           | Sound Effect 3 (Y)    |
-
 
 # Credits
 - Everyone mentioned in [flipnote.js acknowledgments](https://flipnote.js.org/pages/docs/acknowledgements.html)
