@@ -1,8 +1,10 @@
 .vscode/
+
+__pycache__/
+*.pyc
+
 samples/
 output/
-
-kwz-restoration
 
 *.kwz
 *.wav
