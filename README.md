@@ -4,9 +4,12 @@
 
 *(gif credit: https://github.com/J0w03L)*
 
-Why some Flipnote Studio 3D DSi Library .kwz files have distorted audio, and how to decode them correctly.
+Why some Flipnote Studio 3D .kwz files, mostly from the DSi Library, have distorted audio, and how to decode them
+correctly.
 
-TL;DR: in a DSi Library audio track, ignore the first byte and decode the rest with initial step index 38.
+TL;DR: in any KWZ audio track whose first byte has its low two bits clear, ignore the first byte and decode the rest
+with initial step index 38. This is safe for notes made on a 3DS too, so there is no need to know where a file came
+from.
 
 ## Background
 
@@ -55,16 +58,18 @@ two apart is gone. The noisy tracks are the ones whose last codes happened to be
 | Brute force (2020) | Decode from every step index 0 to 40, keep the quietest. | Finds *some* index the decoder converges from, often a low one that emits extra samples first, so the audio arrives late. A low index can also get stuck in 2-bit mode, which is quiet noise that "quietest" then picks. 41 decodes per track. |
 | Brute force, refined | The same with a DC offset penalty and a fitted predictor, answers cached per track. | 95% in sync, but on the exact sample positions on only 37%. Up to 82 decodes per track. |
 | Estimator | Keep 40 unless its decode is heavily clamped or much louder than the quietest of the 41. | 98.7% in sync, 96.9% on the exact sample positions. |
-| ★ First-byte rule | Skip byte 0, decode from step index 38, predictor 0. | 100% in sync and on the exact sample positions (3,207 of 3,207 BGM tracks). One decode. |
+| ★ First-byte rule | Skip byte 0, decode from step index 38, predictor 0. | 100% in sync and on the exact sample positions (3,207 of 3,207 BGM tracks). One decode. Safe for notes made on a 3DS. |
 
 Percentages are BGM tracks compared with their original .ppm, measured through a full KWZ to PPM conversion.
 
 ### The first-byte rule
 
-For each track of a DSi Library file:
+For each track of any KWZ file:
 
-1. Output two zero samples in place of byte 0.
-2. Decode from byte 1 with step index 38 and predictor 0.
+1. If either of the low two bits of byte 0 is set (`byte0 & 3 != 0`), decode the whole track from step index 40 and
+predictor 0, like the 3DS. Byte 0 is a real start. This never happens in a DSi Library track.
+2. Otherwise output two zero samples in place of byte 0,
+3. and decode from byte 1 with step index 38 and predictor 0.
 
 For a decoder that can only be given a start state, the equivalent is to decode from byte 0 with the state below and
 zero the first two samples:
@@ -80,9 +85,42 @@ predictor  = -(diff(c1, step_index) + diff(c2, step_index + adj[c1]))
 where `diff` is the 4-bit ADPCM difference at that step index. This step index is 40 for 86% of library tracks and
 37, 35, 33 or 31 for nearly all the rest: those are the tracks that "don't start at 40".
 
-Bit 4 (`0x10`) of the KFH flags is set in every library file sampled, and the script uses it to pick a strategy. In the
-app it is a layer-depth setting that a note made on a 3DS can also have, so it is a convenient indicator and not a
-certain one.
+### Notes made on a 3DS
+
+A KWZ does not say whether it came from the DSi Library. Bit 4 (`0x10`) of the KFH flags is set in every library file,
+but it is a layer-depth setting in the app and is also set in 87% of notes made on a 3DS (113,180 of 129,875 sampled),
+so it is no indicator. The rule does not need one, because it is right for 3DS notes as well:
+
+- The app's own encoder has the misplaced last byte (above), so their byte 0 is usually not the start either.
+- A microphone recording fades in from zero over 40 ms, so its real first byte is always `0x80`, the same state the
+rule assumes. It also ends in silence, so the codes that land in byte 0 never move the step index, and for these tracks
+the rule and the 3DS decode the rest of the track identically.
+- Only imported sounds and sound effects mixed into the BGM can start loud or end mid-sound.
+
+Step 1 of the rule is for the loud starts. The misplaced codes are shifted to the top of the byte and always leave its
+low two bits clear, so a byte with either set must be the real start. It is typically a sound effect that begins at
+full volume, and skipping it would garble much of the effect.
+
+Measured on 136,766 Flipnote Gallery World files (125,804 BGM and 39,793 sound effect tracks made on a 3DS), comparing
+the rule with what a 3DS plays:
+
+| | BGM | Sound effects |
+|--|-----|---------------|
+| Same decode after byte 0 | 98.82% | 97.58% |
+| Differ for under 50 ms | 1.09% | 2.17% |
+| Differ for 50 ms or more | 112 | 97 |
+| ... the rule is right, the 3DS plays it wrong | 110 | 34 |
+| ... the 3DS is right, and step 1 keeps its decode | 1 | 61 |
+| ... the 3DS is right, the rule is wrong | 1 | 0 |
+| ... undecided | 0 | 2 |
+
+Which decode is right was settled mostly by length: a track that fills its buffer must decode to exactly 981,854
+samples (BGM) or 32,728 (sound effect), and only the right decode does. That decided 128 of the 144 tracks the rule
+fixes; the other 16 are tracks where the 3DS decode is heavily clamped and the rule's is not. Step 1 applied to 0 of
+16,661 DSi Library tracks sampled.
+
+The one track the rule gets wrong is a BGM with a loud real start whose first byte (`0xc0`) happens to have its low
+bits clear. Its first 4.5 seconds are garbled.
 
 ## Example Program
 
@@ -97,7 +135,7 @@ python kwz_restoration.py input.kwz [-o output.wav] [-t track] [-s strategy] [-r
 Without `-o` it prints, for each track, the start state its first byte implies:
 
 ```
-Flag 0x10 set, assuming a DSi Library file, strategy: first-byte
+Strategy: first-byte
 BGM: 486827 bytes, first byte 0xf0 implies step index 31, predictor 226
 ```
 
@@ -106,8 +144,8 @@ another step index means the 3DS is out of step with the encoder.
 
 | `-s` | |
 |------|--|
-| `auto` (default) | `first-byte` when flag `0x10` is set, `fs3d` otherwise |
-| `first-byte` | The first-byte rule |
+| `auto` (default) | `first-byte` |
+| `first-byte` | The first-byte rule, including step 1 |
 | `fs3d` | Step index 40, predictor 0 |
 | `brute-force` | Quietest of step indices 0 to 40 |
 

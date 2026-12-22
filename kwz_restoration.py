@@ -1,16 +1,15 @@
-import argparse
-import struct
-import wave
-
 """
 Usage: python3 kwz_restoration.py input.kwz [-o output.wav] [-t track] [-s strategy] [-r]
 
 See README.md for more information
 """
 
+import argparse
+import struct
+import wave
+
 SAMPLE_RATE = 16364
 TRACKS = ("BGM", "SE1", "SE2", "SE3", "SE4")
-LIBRARY_FLAG = 0x10  # KFH flags bit 4: set in every DSi Library file sampled, though not only there
 
 # IMA ADPCM step table. KWZ only reaches entries 0 to 79.
 # fmt: off
@@ -84,17 +83,23 @@ def decode(data, step_index, predictor):
 
 def fs3d(data):
     """What Flipnote Studio 3D does for every track: step index 40, predictor 0.
-    What a console plays. Wrong for part of the DSi Library."""
+    What a console plays. Wrong whenever byte 0 is a misplaced tail that moves
+    the step index."""
     return decode(data, 40, 0)
 
 
 def first_byte(data, restore_tail=False):
-    """The fix for DSi Library tracks: byte 0 does not belong to the start of the
+    """The fix, safe for every KWZ: byte 0 does not belong to the start of the
     stream. Replace its two samples with silence and decode the rest from the
     state a fresh encoder is in after two near-silent samples.
 
     Byte 0 holds the track's last 1 to 3 codes instead, moved to its top bits.
-    restore_tail decodes them at the end when the byte can be read only one way."""
+    restore_tail decodes them at the end when the byte can be read only one way.
+
+    The guard: misplaced codes always leave the low two bits of byte 0 clear, so
+    a byte with either set is a real start (a loud one) and is decoded as-is."""
+    if len(data) < 2 or is_real_start(data[0]):
+        return fs3d(data)
     pcm, step_index, predictor = decode_state(data[1:], 38, 0)
     if restore_tail and data[0] not in (
         0x08,
@@ -109,6 +114,11 @@ def first_byte(data, restore_tail=False):
         if len(reads) == 1:
             pcm += reads[0][0]
     return [0, 0] + pcm
+
+
+def is_real_start(byte0):
+    """True when byte 0 cannot be misplaced tail codes, so it is the real start."""
+    return byte0 & 3 != 0
 
 
 def brute_force(data):
@@ -138,7 +148,10 @@ def implied_start(byte0):
 
 
 def read_kwz(path):
-    """Return (KFH flags, [raw bytes of the five audio tracks])."""
+    """Return (KFH flags, [raw bytes of the five audio tracks]).
+
+    Flag bit 4 (0x10) is set in every DSi Library file, but also in most notes
+    made on a 3DS, so nothing here uses it."""
     with open(path, "rb") as f:
         data = f.read()
     size = len(data) - 256  # the file ends with a 256-byte signature
@@ -172,14 +185,14 @@ def read_kwz(path):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
     ap.add_argument("kwz", help="input .kwz file")
     ap.add_argument(
         "-s",
         "--strategy",
         choices=("auto", *STRATEGIES),
         default="auto",
-        help="auto: first-byte when flag 0x10 is set (DSi Library), fs3d otherwise",
+        help="auto (default) is first-byte, which is safe for every KWZ",
     )
     ap.add_argument(
         "-t",
@@ -201,21 +214,21 @@ def main():
     )
     args = ap.parse_args()
 
-    flags, tracks = read_kwz(args.kwz)
-    library = bool(flags & LIBRARY_FLAG)
+    _, tracks = read_kwz(args.kwz)
 
     strategy = args.strategy
     if strategy == "auto":
-        strategy = "first-byte" if library else "fs3d"
-    kind = (
-        "set, assuming a DSi Library file"
-        if library
-        else "clear, assuming a note made on a 3DS"
-    )
-    print(f"Flag 0x10 {kind}, strategy: {strategy}")
+        strategy = "first-byte"
+    print(f"Strategy: {strategy}")
 
     for name, data in zip(TRACKS, tracks):
         if not data:
+            continue
+        if is_real_start(data[0]):
+            print(
+                f"{name}: {len(data)} bytes, first byte 0x{data[0]:02x} "
+                f"is a real start, decoded as-is from step index 40"
+            )
             continue
         step_index, predictor = implied_start(data[0])
         print(
