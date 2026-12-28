@@ -7,9 +7,9 @@
 Why some Flipnote Studio 3D .kwz files, mostly from the DSi Library, have distorted audio, and how to decode them
 correctly.
 
-TL;DR: in any KWZ audio track whose first byte has its low two bits clear, ignore the first byte and decode the rest
-with initial step index 38. This is safe for notes made on a 3DS too, so there is no need to know where a file came
-from.
+TL;DR: in a KWZ audio track, ignore the first byte and decode the rest with initial step index 38, unless one of
+three cheap checks shows the first byte is the real start. This is safe for notes made on a 3DS too, so there is no
+need to know where a file came from.
 
 ## Background
 
@@ -66,10 +66,16 @@ Percentages are BGM tracks compared with their original .ppm, measured through a
 
 For each track of any KWZ file:
 
-1. If either of the low two bits of byte 0 is set (`byte0 & 3 != 0`), decode the whole track from step index 40 and
-predictor 0, like the 3DS. Byte 0 is a real start. This never happens in a DSi Library track.
-2. Otherwise output two zero samples in place of byte 0,
-3. and decode from byte 1 with step index 38 and predictor 0.
+1. Decide whether byte 0 is the real start of the track. It is when any of these holds:
+   - Either of its low two bits is set (`byte0 & 3 != 0`).
+   - It holds an index-raising code (`c & 7 >= 4` in either half) and so does byte 1.
+   - It holds an index-raising code, the track decoded like the 3DS is exactly as long as a full track (981,854
+   samples for the BGM, 32,728 for a sound effect), and decoded as in steps 3 and 4 it is not 1 to 3 samples short of
+   that.
+2. If it is, decode the whole track from step index 40 and predictor 0, like the 3DS. None of the three happens in a
+DSi Library track.
+3. Otherwise output two zero samples in place of byte 0,
+4. and decode from byte 1 with step index 38 and predictor 0.
 
 For a decoder that can only be given a start state, the equivalent is to decode from byte 0 with the state below and
 zero the first two samples:
@@ -88,7 +94,7 @@ where `diff` is the 4-bit ADPCM difference at that step index. This step index i
 ### Notes made on a 3DS
 
 A KWZ does not say whether it came from the DSi Library. Bit 4 (`0x10`) of the KFH flags is set in every library file,
-but it is a layer-depth setting in the app and is also set in 87% of notes made on a 3DS (113,180 of 129,875 sampled),
+but it is a layer-depth setting in the app and is also set in 87% of notes made on a 3DS (346,826 of 398,858 sampled),
 so it is no indicator. The rule does not need one, because it is right for 3DS notes as well:
 
 - The app's own encoder has the misplaced last byte (above), so their byte 0 is usually not the start either.
@@ -97,30 +103,44 @@ rule assumes. It also ends in silence, so the codes that land in byte 0 never mo
 the rule and the 3DS decode the rest of the track identically.
 - Only imported sounds and sound effects mixed into the BGM can start loud or end mid-sound.
 
-Step 1 of the rule is for the loud starts. The misplaced codes are shifted to the top of the byte and always leave its
-low two bits clear, so a byte with either set must be the real start. It is typically a sound effect that begins at
-full volume, and skipping it would garble much of the effect.
+Step 1 of the rule is for the loud starts, where skipping byte 0 would garble the track:
 
-Measured on 136,766 Flipnote Gallery World files (125,804 BGM and 39,793 sound effect tracks made on a 3DS), comparing
+- The misplaced codes are shifted to the top of the byte and always leave its low two bits clear, so a byte with either
+set must be the real start. It is typically a sound effect that begins at full volume.
+- A resampled import or a mix often starts with one near-silent sample and then the full sound, which gives a real
+first byte that looks like misplaced codes (`0xc0` is common). The sound is then usually still moving in byte 1, which
+it is not when the real start was near-silent.
+- A track that fills its buffer and ended on a whole byte has nothing misplaced and decodes to exactly the full
+length, which a decode on the wrong step index only does by accident.
+
+The second and third checks only matter when byte 0 holds an index-raising code, since otherwise the rest of the track
+decodes the same either way. When step 1 is wrong, the track is played as a 3DS plays it, so the rule with step 1 is
+only worse than a 3DS where step 1 misses a real start.
+
+Measured on 398,858 Flipnote Gallery World files (386,310 BGM and 122,418 sound effect tracks made on a 3DS), comparing
 the rule with what a 3DS plays:
 
 | | BGM | Sound effects |
 |--|-----|---------------|
-| Same decode after byte 0 | 98.82% | 97.58% |
-| Differ for under 50 ms | 1.09% | 2.17% |
-| Differ for 50 ms or more | 112 | 97 |
-| ... the rule is right, the 3DS plays it wrong | 110 | 34 |
-| ... the 3DS is right, and step 1 keeps its decode | 1 | 61 |
-| ... the 3DS is right, the rule is wrong | 1 | 0 |
-| ... undecided | 0 | 2 |
+| Same decode after byte 0 | 98.87% | 97.63% |
+| Differ for under 50 ms | 1.04% | 2.13% |
+| Differ for 50 ms or more | 329 | 290 |
+| ... the rule is right, the 3DS plays it wrong | 319 | 94 |
+| ... the 3DS is right, and step 1 keeps its decode | 6 | 187 |
+| ... the 3DS is wrong, but step 1 keeps its decode | 3 | 0 |
+| ... the 3DS is right, the rule is wrong | 0 | 1 |
+| ... undecided | 1 | 8 |
 
-Which decode is right was settled mostly by length: a track that fills its buffer must decode to exactly 981,854
-samples (BGM) or 32,728 (sound effect), and only the right decode does. That decided 128 of the 144 tracks the rule
-fixes; the other 16 are tracks where the 3DS decode is heavily clamped and the rule's is not. Step 1 applied to 0 of
-16,661 DSi Library tracks sampled.
+Which decode is right was settled mostly by length: a track that fills its buffer must decode to exactly the full
+length, and only the right decode does. That decided 361 of the 416 tracks the 3DS plays wrong; the other 55 are tracks
+where the 3DS decode is heavily clamped and the rule's is not. Of the 194 where the 3DS is right, 189 have a first byte
+with a low bit set, 3 were decided by length and 2 by clamping (the weakest evidence, and the one track the rule gets
+wrong is among them). Step 1 applied to 0 of 16,661 DSi Library tracks sampled.
 
-The one track the rule gets wrong is a BGM with a loud real start whose first byte (`0xc0`) happens to have its low
-bits clear. Its first 4.5 seconds are garbled.
+With only the first check, the rule garbled 3 more BGM tracks, one of them for its whole length, and 1 more sound
+effect. The byte 1 check costs
+the 3 fixes in the table: tracks with a near-silent start followed at once by a jump to a constant offset, which
+cannot be told from a loud start by their first bytes.
 
 ## Example Program
 

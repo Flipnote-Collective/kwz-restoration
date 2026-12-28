@@ -10,6 +10,8 @@ import wave
 
 SAMPLE_RATE = 16364
 TRACKS = ("BGM", "SE1", "SE2", "SE3", "SE4")
+# The most samples Flipnote Studio 3D records into a track: 60 seconds of BGM, 2 of a sound effect
+CAPACITY = (981854, 32728, 32728, 32728, 32728)
 
 # IMA ADPCM step table. KWZ only reaches entries 0 to 79.
 # fmt: off
@@ -88,7 +90,7 @@ def fs3d(data):
     return decode(data, 40, 0)
 
 
-def first_byte(data, restore_tail=False):
+def first_byte(data, capacity=None, restore_tail=False):
     """The fix, safe for every KWZ: byte 0 does not belong to the start of the
     stream. Replace its two samples with silence and decode the rest from the
     state a fresh encoder is in after two near-silent samples.
@@ -96,9 +98,9 @@ def first_byte(data, restore_tail=False):
     Byte 0 holds the track's last 1 to 3 codes instead, moved to its top bits.
     restore_tail decodes them at the end when the byte can be read only one way.
 
-    The guard: misplaced codes always leave the low two bits of byte 0 clear, so
-    a byte with either set is a real start (a loud one) and is decoded as-is."""
-    if len(data) < 2 or is_real_start(data[0]):
+    Byte 0 is decoded as-is, like the 3DS, when is_real_start says it is the
+    real start. capacity is the track's entry in CAPACITY."""
+    if len(data) < 2 or is_real_start(data, capacity):
         return fs3d(data)
     pcm, step_index, predictor = decode_state(data[1:], 38, 0)
     if restore_tail and data[0] not in (
@@ -116,9 +118,35 @@ def first_byte(data, restore_tail=False):
     return [0, 0] + pcm
 
 
-def is_real_start(byte0):
-    """True when byte 0 cannot be misplaced tail codes, so it is the real start."""
-    return byte0 & 3 != 0
+def raises_index(byte):
+    """True when either half of the byte, read as a 4-bit code, raises the step index."""
+    return byte & 7 >= 4 or (byte >> 4) & 7 >= 4
+
+
+def is_real_start(data, capacity=None):
+    """True when byte 0 is the real start of the track and not misplaced tail
+    codes, so that the track should be decoded like the 3DS does.
+
+    1. Misplaced codes are shifted to the top of the byte and always leave its
+       low two bits clear, so a byte with either set is a real (loud) start.
+    2. A byte 0 with no index-raising code leaves the rest of the track the
+       same either way, so it is treated as misplaced.
+    3. An index-raising code in byte 1 means the sound was already loud by its
+       third sample, which a track with a near-silent real start never is.
+    4. A track that fills its buffer and ended on a whole byte has nothing
+       misplaced and decodes to exactly the capacity. If the 3DS decode has that
+       length and the first-byte decode cannot (it would be 1 to 3 short),
+       byte 0 is real."""
+    if data[0] & 3:
+        return True
+    if not raises_index(data[0]):
+        return False
+    if raises_index(data[1]):
+        return True
+    if capacity is None:
+        return False
+    skipped = len(decode(data[1:], 38, 0)) + 2
+    return len(fs3d(data)) == capacity and not 1 <= capacity - skipped <= 3
 
 
 def brute_force(data):
@@ -224,7 +252,7 @@ def main():
     for name, data in zip(TRACKS, tracks):
         if not data:
             continue
-        if is_real_start(data[0]):
+        if len(data) >= 2 and is_real_start(data, CAPACITY[TRACKS.index(name)]):
             print(
                 f"{name}: {len(data)} bytes, first byte 0x{data[0]:02x} "
                 f"is a real start, decoded as-is from step index 40"
@@ -240,7 +268,9 @@ def main():
         if not tracks[args.track]:
             raise SystemExit(f"{TRACKS[args.track]} is empty")
         if strategy == "first-byte":
-            pcm = first_byte(tracks[args.track], args.restore_tail)
+            pcm = first_byte(
+                tracks[args.track], CAPACITY[args.track], args.restore_tail
+            )
         else:
             pcm = STRATEGIES[strategy](tracks[args.track])
         with wave.open(args.output, "wb") as wav:
